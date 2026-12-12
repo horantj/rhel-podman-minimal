@@ -1,0 +1,34 @@
+# Minimal RHEL 10 bootc host for running Red Hat Hardened Images with podman.
+# Stage 1: rebuild the root filesystem from Red Hat's "minimal" manifest.
+#   minimal = kernel, systemd, bootc, dnf, SELinux, container-selinux
+#   (bootc hard-requires podman + skopeo, so podman comes with it)
+# openssh-clients is only needed by bcvk, which runs `ssh` from inside the image
+# to check the install VM is ready. Drop it if disks are built with
+# bootc-image-builder instead.
+ARG BASE=registry.redhat.io/rhel10/rhel-bootc:10.3
+FROM ${BASE} AS builder
+RUN /usr/libexec/bootc-base-imagectl build-rootfs \
+      --manifest=minimal \
+      --install NetworkManager \
+      --install openssh-server \
+      --install openssh-clients \
+      --no-docs \
+      /target-rootfs
+
+# Stage 2: the actual image.
+FROM scratch
+COPY --from=builder /target-rootfs/ /
+
+# Test access: root logs in over SSH with a baked-in key (test images only).
+ARG SSH_PUBKEY
+RUN test -n "$SSH_PUBKEY" && \
+    install -d -m 0755 /usr/ssh && \
+    printf '%s\n' "$SSH_PUBKEY" > /usr/ssh/root.keys && chmod 0644 /usr/ssh/root.keys && \
+    printf 'AuthorizedKeysFile /usr/ssh/%%u.keys .ssh/authorized_keys\n' \
+      > /etc/ssh/sshd_config.d/30-auth-system.conf && \
+    systemctl enable sshd.service NetworkManager.service
+
+LABEL containers.bootc=1 ostree.bootable=1
+RUN bootc container lint
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
